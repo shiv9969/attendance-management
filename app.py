@@ -14,10 +14,13 @@ from sqlalchemy.exc import IntegrityError
 import info
 
 app = Flask(__name__)
+os.makedirs(app.instance_path, exist_ok=True)
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", info.SECRET_KEY)
 db_url = os.getenv("DATABASE_URL", info.DATABASE_URL)
 if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql://", 1)
+    db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -27,6 +30,10 @@ db = SQLAlchemy(app)
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
 serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "app": "AttendX"}), 200
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
