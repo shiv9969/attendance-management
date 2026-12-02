@@ -5,3 +5,10 @@ __pycache__/
 instance/
 *.db
 .DS_Store
+
+# Local environment and deployment artifacts
+.env
+.env.*
+!.env.example
+.pytest_cache/
+*.log
