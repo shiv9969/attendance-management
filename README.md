@@ -165,15 +165,70 @@ sudo systemctl status attendx
 sudo journalctl -u attendx -f
 ```
 
-### Step 6 — Domain and HTTPS
+### Step 6 — Access using the VPS public IP (no domain required)
 
-Point your domain's DNS A record to the VPS IP. Configure Nginx or Caddy as a reverse proxy to `127.0.0.1:8000`, then issue an SSL certificate. After HTTPS works, set `COOKIE_SECURE=1` in `.env` and restart:
+You can use the VPS public IP directly; you do **not** need to buy a domain. This basic setup serves the app over HTTP on port 80, while Gunicorn stays private on `127.0.0.1:8000`.
+
+Install Nginx:
+
+```bash
+sudo apt update
+sudo apt install -y nginx
+```
+
+Allow SSH and web traffic in UFW. **Make sure the SSH rule is in place before enabling the firewall**, so you do not lock yourself out. Also allow TCP ports 80 and 443 in your VPS provider's cloud firewall/security-group panel:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw status
+# Enable only after confirming your SSH port is allowed:
+sudo ufw enable
+```
+
+Create an Nginx site that accepts requests sent to the VPS IP:
+
+```bash
+sudo tee /etc/nginx/sites-available/attendx >/dev/null <<'EOF'
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+EOF
+
+sudo ln -sfn /etc/nginx/sites-available/attendx /etc/nginx/sites-enabled/attendx
+sudo nginx -t
+sudo systemctl enable --now nginx
+sudo systemctl reload nginx
+```
+
+If another website is already using Nginx's default port-80 site, do not overwrite or disable it blindly; merge this server configuration into your existing Nginx setup instead.
+
+Make sure the AttendX systemd service is running, then open this address in your browser:
+
+```text
+http://YOUR_VPS_PUBLIC_IP
+```
+
+Replace `YOUR_VPS_PUBLIC_IP` with the public IPv4 address shown in your VPS provider dashboard. You do not need to add `:8000` because Nginx receives traffic on port 80 and forwards it internally.
+
+**Important security note:** IP-only access in this setup is plain HTTP. Login details, session cookies, and other traffic are not encrypted in transit. Keep `COOKIE_SECURE=0` for this HTTP-only setup; setting it to `1` without HTTPS can prevent the browser from sending the session cookie. Use IP-only HTTP for testing or a trusted private network, not for real public use with real student data. For production, point a domain's DNS A record to the same VPS IP, configure Nginx/Caddy for that domain, enable HTTPS with a valid certificate, then set `COOKIE_SECURE=1` and restart AttendX:
 
 ```bash
 sudo systemctl restart attendx
 ```
 
-Do not expose the Gunicorn port directly to the public internet. Open only SSH and web ports in your firewall. Back up PostgreSQL regularly (or back up `instance/` if using SQLite).
+Do not expose the Gunicorn port directly to the public internet. Back up PostgreSQL regularly (or back up `instance/` if using SQLite).
 
 ## 2. Android Termux
 
