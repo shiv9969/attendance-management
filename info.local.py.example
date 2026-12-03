@@ -1,0 +1,14 @@
+"""Private AttendX deployment settings.
+Copy this file to info_local.py and edit the values. Never commit info_local.py.
+"""
+SECRET_KEY = "PASTE-A-NEW-RANDOM-SECRET-HERE"
+DATABASE_URL = "postgresql+psycopg://USERNAME:PASSWORD@HOST:5432/DATABASE?sslmode=require"
+ADMIN_EMAIL = "admin@example.com"
+ADMIN_PASSWORD = "PASTE-A-STRONG-UNIQUE-PASSWORD-HERE"
+COOKIE_SECURE = True  # Set False only for localhost/plain HTTP testing.
+FLASK_DEBUG = False
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 587
+SMTP_USER = "your-email@gmail.com"
+SMTP_PASSWORD = "your-new-gmail-app-password"
+SMTP_FROM = SMTP_USER
