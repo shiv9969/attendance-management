@@ -29,6 +29,15 @@ SMTP_USER = ""
 SMTP_PASSWORD = ""
 SMTP_FROM = SMTP_USER
 
+# Optional phone number field in student records. Set False to hide and stop collecting it.
+PHONE_NUMBER_ENABLED = True
+
+# SMS delivery is disabled by default. Set True only after adding Twilio credentials.
+SMS_ENABLED = False
+TWILIO_ACCOUNT_SID = ""
+TWILIO_AUTH_TOKEN = ""
+TWILIO_FROM_NUMBER = ""
+
 # Optional private server-only overrides. This file is excluded from Git.
 try:
     from info_local import *  # noqa: F401,F403
