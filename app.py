@@ -344,7 +344,8 @@ def verify_email():
         email=request.form.get("email", "").strip().lower(); purpose=request.form.get("purpose", "student_signup"); otp=request.form.get("otp", "").strip()
         record=EmailOTP.query.filter_by(email=email,purpose=purpose,used=False).order_by(EmailOTP.created_at.desc()).first()
         if not record or record.expires_at<utcnow() or record.attempts>=5:
-            flash("Verification code expired or unavailable. Please register again.","error"); return redirect(url_for("signup"))
+            flash("Verification code expired or unavailable. Please request a new code.","error")
+            return redirect(url_for("forgot_password") if purpose == "password_reset" else url_for("signup"))
         record.attempts += 1
         if not secrets.compare_digest(record.code_hash,otp_digest(email,purpose,otp)):
             db.session.commit(); flash("Incorrect verification code.","error"); return redirect(url_for("verify_email",email=email,purpose=purpose))
@@ -551,8 +552,8 @@ def teacher_add_student(subject_id):
         flash("Student ID, full name and a valid email are required.", "error")
     elif StudentRoster.query.filter_by(college_id=current_user.college_id, student_id=sid).first():
         flash("That Student ID already exists in your college roster.", "error")
-    elif StudentRoster.query.filter_by(college_id=current_user.college_id, email=email).first():
-        flash("That email already exists in your college roster.", "error")
+    elif StudentRoster.query.filter_by(college_id=current_user.college_id, email=email).first() or User.query.filter_by(email=email).first():
+        flash("That email already exists in the college roster or account database.", "error")
     else:
         try:
             roster = StudentRoster(college_id=current_user.college_id, student_id=sid,
