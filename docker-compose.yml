@@ -4,15 +4,10 @@ services:
     container_name: attendx
     restart: unless-stopped
     ports:
-      - "${PORT:-8000}:8000"
-    env_file:
-      - path: .env
-        required: false
+      - "8000:8000"
     environment:
       PORT: "8000"
-      DATABASE_URL: ${DATABASE_URL:-sqlite:///instance/attendx.db}
-      SECRET_KEY: ${SECRET_KEY:-CHANGE-ME-set-a-real-secret}
-      COOKIE_SECURE: ${COOKIE_SECURE:-0}
-      FLASK_DEBUG: "0"
     volumes:
       - ./instance:/app/instance
+      # Keep private config outside the image and mount it read-only.
+      - ./info_local.py:/app/info_local.py:ro
