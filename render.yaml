@@ -1,0 +1,8 @@
+# Render Blueprint. Provide the private info_local.py as a secure runtime file
+# at /app/info_local.py before using this service with real data.
+services:
+  - type: web
+    name: attendx
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health

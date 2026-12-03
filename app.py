@@ -4,7 +4,7 @@ from qrcode.image.svg import SvgPathImage
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, send_file, abort
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, send_file, abort, session
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -14,19 +14,28 @@ from sqlalchemy.exc import IntegrityError
 import info
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", info.SECRET_KEY)
-db_url = os.getenv("DATABASE_URL", info.DATABASE_URL)
+os.makedirs(app.instance_path, exist_ok=True)
+app.config["SECRET_KEY"] = info.SECRET_KEY
+db_url = info.DATABASE_URL
 if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql://", 1)
+    db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.getenv("COOKIE_SECURE", "1" if info.COOKIE_SECURE else "0") == "1"
+app.config["SESSION_COOKIE_SECURE"] = bool(info.COOKIE_SECURE)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
+app.config["SESSION_REFRESH_EACH_REQUEST"] = True
 db = SQLAlchemy(app)
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
 serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "app": "AttendX"}), 200
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -45,6 +54,7 @@ class User(UserMixin, db.Model):
     college_id = db.Column(db.Integer, db.ForeignKey("college.id"), index=True)
     account_status = db.Column(db.String(20), default="active", nullable=False)
     unique_code = db.Column(db.String(32), unique=True, index=True)
+    phone = db.Column(db.String(20))
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
     def check_password(self, password):
@@ -81,6 +91,8 @@ class StudentRoster(db.Model):
     division = db.Column(db.String(30), default="")
     claimed = db.Column(db.Boolean, default=False, nullable=False)
     unique_code = db.Column(db.String(32), unique=True, index=True)
+    phone = db.Column(db.String(20))
+    subject_id = db.Column(db.Integer, db.ForeignKey("subject.id"), nullable=True, index=True)
     __table_args__ = (db.UniqueConstraint("college_id", "student_id", name="uq_roster_college_student"), db.UniqueConstraint("college_id", "email", name="uq_roster_college_email"))
 
 class TeacherInvite(db.Model):
@@ -201,18 +213,53 @@ def find_session(token):
     except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
         return None
 
-def send_otp_email(email, otp):
+def send_sms(phone, message):
+    """Optional Twilio SMS. Disabled unless SMS_ENABLED is explicitly True."""
+    if not getattr(info, "SMS_ENABLED", False) or not phone:
+        return False
+    sid = getattr(info, "TWILIO_ACCOUNT_SID", "")
+    token = getattr(info, "TWILIO_AUTH_TOKEN", "")
+    sender = getattr(info, "TWILIO_FROM_NUMBER", "")
+    if not all((sid, token, sender)):
+        app.logger.warning("SMS is enabled but Twilio credentials are incomplete.")
+        return False
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+    credentials = base64.b64encode(f"{sid}:{token}".encode()).decode()
+    request_obj = Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+        data=urlencode({"To": phone, "From": sender, "Body": message}).encode(),
+        headers={"Authorization": f"Basic {credentials}",
+                 "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request_obj, timeout=15) as response:
+            return 200 <= response.status < 300
+    except Exception:
+        app.logger.exception("SMS delivery failed")
+        return False
+
+
+def send_notification(email, subject, body, phone=None):
+    """Send email and optional SMS without making attendance actions fail."""
+    email_ok = send_otp_email(email, None, subject, body) if email else False
+    sms_ok = send_sms(phone, body) if phone and getattr(info, "SMS_ENABLED", False) else False
+    return email_ok or sms_ok
+
+
+def send_otp_email(email, otp, subject="Your AttendX verification code", body=None):
     """SMTP is configured in info.py. If not configured, OTP is never exposed to the public response."""
     host = getattr(info, "SMTP_HOST", "")
     user = getattr(info, "SMTP_USER", "")
     password = getattr(info, "SMTP_PASSWORD", "")
-    sender = getattr(info, "SMTP_FROM", user)
+    sender = getattr(info, "SMTP_FROM", "") or user
     port = int(getattr(info, "SMTP_PORT", 587))
     if not host or not sender:
         app.logger.error("Email OTP cannot be delivered: configure SMTP_HOST/SMTP_FROM in info.py")
         return False
-    msg = EmailMessage(); msg["Subject"] = "Your AttendX verification code"; msg["From"] = sender; msg["To"] = email
-    msg.set_content(f"Your AttendX verification code is {otp}. It expires in 10 minutes. If you did not request it, ignore this email.")
+    msg = EmailMessage(); msg["Subject"] = subject; msg["From"] = sender; msg["To"] = email
+    msg.set_content(body or f"Your AttendX verification code is {otp}. It expires in 10 minutes. If you did not request it, ignore this email.")
     try:
         with smtplib.SMTP(host, port, timeout=15) as server:
             server.starttls()
@@ -231,7 +278,11 @@ def issue_otp(email, purpose, payload):
     otp = f"{secrets.randbelow(1000000):06d}"
     record = EmailOTP(email=email, purpose=purpose, code_hash=otp_digest(email, purpose, otp), payload=__import__('json').dumps(payload), expires_at=utcnow()+timedelta(minutes=10))
     db.session.add(record); db.session.commit()
-    if not send_otp_email(email, otp):
+    message = f"Your AttendX verification code is {otp}. It expires in 10 minutes. If you did not request it, ignore this message."
+    email_ok = send_otp_email(email, otp)
+    phone = (payload or {}).get("phone")
+    sms_ok = send_sms(phone, message) if phone and getattr(info, "SMS_ENABLED", False) else False
+    if not (email_ok or sms_ok):
         db.session.delete(record); db.session.commit(); return False
     return True
 
@@ -278,7 +329,7 @@ def signup():
             flash("Student details do not match an unclaimed record uploaded by your college.", "error"); return redirect(url_for("signup"))
         if User.query.filter_by(email=email).first():
             flash("This email already has an account. Please log in.", "error"); return redirect(url_for("login"))
-        payload={"name":name,"email":email,"password_hash":generate_password_hash(password),"college_id":roster.college_id,"roll_no":roster.student_id,"department":roster.department or department,"year":roster.year or year,"roster_id":roster.id}
+        payload={"name":name,"email":email,"password_hash":generate_password_hash(password),"college_id":roster.college_id,"roll_no":roster.student_id,"department":roster.department or department,"year":roster.year or year,"roster_id":roster.id,"phone":getattr(roster,"phone",None)}
         if not issue_otp(email,"student_signup",payload):
             flash("Email verification could not be sent. Please try later; the college must configure SMTP in info.py.", "error"); return redirect(url_for("signup"))
         flash("A 6-digit verification code was sent to your registered email.", "success")
@@ -293,7 +344,8 @@ def verify_email():
         email=request.form.get("email", "").strip().lower(); purpose=request.form.get("purpose", "student_signup"); otp=request.form.get("otp", "").strip()
         record=EmailOTP.query.filter_by(email=email,purpose=purpose,used=False).order_by(EmailOTP.created_at.desc()).first()
         if not record or record.expires_at<utcnow() or record.attempts>=5:
-            flash("Verification code expired or unavailable. Please register again.","error"); return redirect(url_for("signup"))
+            flash("Verification code expired or unavailable. Please request a new code.","error")
+            return redirect(url_for("forgot_password") if purpose == "password_reset" else url_for("signup"))
         record.attempts += 1
         if not secrets.compare_digest(record.code_hash,otp_digest(email,purpose,otp)):
             db.session.commit(); flash("Incorrect verification code.","error"); return redirect(url_for("verify_email",email=email,purpose=purpose))
@@ -302,10 +354,62 @@ def verify_email():
             if User.query.filter_by(email=email).first(): record.used=True; db.session.commit(); flash("Account already exists. Please log in.","error"); return redirect(url_for("login"))
             roster=db.session.get(StudentRoster,int(payload["roster_id"]))
             if not roster or roster.claimed or roster.college_id!=payload["college_id"]: abort(400)
-            user=User(name=payload["name"],email=email,password_hash=payload["password_hash"],role="student",college_id=payload["college_id"],roll_no=payload["roll_no"],department=payload["department"],year=payload["year"],account_status="active",unique_code=roster.unique_code)
-            roster.claimed=True; db.session.add(user); record.used=True; db.session.commit(); login_user(user); log("student_verified_signup",email); return redirect(url_for("dashboard"))
+            user=User(name=payload["name"],email=email,password_hash=payload["password_hash"],role="student",college_id=payload["college_id"],roll_no=payload["roll_no"],department=payload["department"],year=payload["year"],account_status="active",unique_code=roster.unique_code,phone=getattr(roster,"phone",None))
+            roster.claimed=True; db.session.add(user); db.session.flush()
+            if roster.subject_id:
+                if not Enrollment.query.filter_by(student_id=user.id,subject_id=roster.subject_id).first():
+                    db.session.add(Enrollment(student_id=user.id,subject_id=roster.subject_id))
+            record.used=True; db.session.commit(); session.permanent=True; login_user(user); log("student_verified_signup",email); return redirect(url_for("dashboard"))
+        if purpose == "password_reset":
+            record.used = True
+            db.session.commit()
+            session["password_reset_email"] = email
+            flash("Verification successful. Choose a new password.", "success")
+            return redirect(url_for("reset_password"))
         flash("Unsupported verification flow.","error"); return redirect(url_for("login"))
     return render_template("verify_email.html", email=email, purpose=purpose)
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        user = User.query.filter_by(email=email).first() if email else None
+        # Generic response prevents account enumeration.
+        if user and user.active and user.account_status == "active":
+            if issue_otp(email, "password_reset", {"phone": getattr(user, "phone", None)}):
+                flash("If the account exists, a verification code has been sent to its registered contact method.", "success")
+                return redirect(url_for("verify_email", email=email, purpose="password_reset"))
+            app.logger.warning("Password reset OTP could not be delivered for an account.")
+        flash("If an active account exists for that email, a verification code has been sent.", "success")
+        return redirect(url_for("verify_email", email=email, purpose="password_reset"))
+    return render_template("forgot_password.html")
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    email = session.get("password_reset_email")
+    if not email:
+        flash("Verify your email or phone before resetting your password.", "error")
+        return redirect(url_for("forgot_password"))
+    user = User.query.filter_by(email=email).first()
+    if not user:
+        session.pop("password_reset_email", None)
+        return redirect(url_for("forgot_password"))
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        if len(password) < 8 or len(password) > 128:
+            flash("Password must be between 8 and 128 characters.", "error")
+        elif password != confirm:
+            flash("Passwords do not match.", "error")
+        else:
+            user.set_password(password)
+            db.session.commit()
+            session.pop("password_reset_email", None)
+            flash("Password reset successfully. Please log in.", "success")
+            return redirect(url_for("login"))
+    return render_template("reset_password.html")
+
 
 @app.route("/college/register", methods=["GET", "POST"])
 def college_register():
@@ -333,6 +437,7 @@ def login():
         if not user.check_password(password):
             app.logger.warning("Login rejected: password mismatch (role=%s)", user.role)
             flash("Email or password is incorrect, or your account is not active.","error"); return redirect(url_for("login"))
+        session.permanent = True
         login_user(user); log("login",f"Logged in as {user.role}")
         token=request.form.get("scan_token","").strip()
         if user.role=="student" and token: return redirect(url_for("scan",token=token))
@@ -378,7 +483,7 @@ def teacher_section(section):
     student_ids = [e.student_id for e in Enrollment.query.join(Subject, Enrollment.subject_id == Subject.id).filter(Subject.teacher_id == current_user.id).all()]
     students = User.query.filter(User.id.in_(student_ids), User.role == "student").order_by(User.name).all() if student_ids else []
     records = Attendance.query.join(Subject, Attendance.subject_id == Subject.id).filter(Subject.teacher_id == current_user.id).order_by(Attendance.marked_at.desc()).limit(200).all()
-    return render_template("teacher_section.html", page=section, subjects=subjects, students=students, records=records)
+    return render_template("teacher_section.html", page=section, subjects=subjects, students=students, records=records, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
 
 @app.route("/teacher/subject/<int:subject_id>/edit", methods=["POST"])
 @role_required("teacher")
@@ -427,6 +532,46 @@ def enroll_student(subject_id):
         log("student_enrolled", f"{email} enrolled in {subject.code}")
         flash("Student enrolled successfully.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/teacher/subject/<int:subject_id>/add-student", methods=["POST"])
+@role_required("teacher")
+def teacher_add_student(subject_id):
+    subject = Subject.query.filter_by(id=subject_id, teacher_id=current_user.id,
+                                      college_id=current_user.college_id).first_or_404()
+    sid = request.form.get("student_id", "").strip()
+    name = request.form.get("name", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    department = request.form.get("department", "").strip()
+    year = request.form.get("year", "").strip()
+    division = request.form.get("division", "").strip()
+    phone = request.form.get("phone", "").strip() or None
+    phone_enabled = getattr(info, "PHONE_NUMBER_ENABLED", True)
+    if phone and (not phone_enabled or not __import__("re").fullmatch(r"\+[1-9]\d{7,14}", phone)):
+        flash("Enter a valid phone number in international format (e.g. +919876543210).", "error")
+    elif not sid or not name or "@" not in email or len(sid) > 80 or len(name) > 120 or len(email) > 255:
+        flash("Student ID, full name and a valid email are required.", "error")
+    elif StudentRoster.query.filter_by(college_id=current_user.college_id, student_id=sid).first():
+        flash("That Student ID already exists in your college roster.", "error")
+    elif StudentRoster.query.filter_by(college_id=current_user.college_id, email=email).first() or User.query.filter_by(email=email).first():
+        flash("That email already exists in the college roster or account database.", "error")
+    else:
+        try:
+            roster = StudentRoster(college_id=current_user.college_id, student_id=sid,
+                name=name, email=email, department=department, year=year, division=division,
+                phone=phone if phone_enabled else None, subject_id=subject.id,
+                unique_code=generate_unique_code("STU"))
+            db.session.add(roster)
+            db.session.commit()
+            log("teacher_roster_student_added", f"{sid}: {email} -> {subject.code}")
+            send_notification(email, "You have been added to a class",
+                f"Hello {name}, your college teacher added you to {subject.name}. "
+                f"Use your student code {roster.unique_code} to create your AttendX account.")
+            flash(f"{name} added to {subject.name}. Student code: {roster.unique_code}", "success")
+        except IntegrityError:
+            db.session.rollback()
+            flash("Could not add the student because the ID or email already exists.", "error")
+    return redirect(url_for("teacher_section", section="subjects"))
+
 
 @app.route("/teacher/subject/<int:subject_id>/qr")
 @role_required("teacher", "college_admin")
@@ -500,6 +645,12 @@ def scan():
         db.session.add(Attendance(student_id=student.id, subject_id=session.subject_id, session_id=session.id))
         db.session.commit()
         log("attendance_marked", f"{student.email} present for {session.subject.code}")
+        send_notification(
+            student.email,
+            f"Attendance confirmed: {session.subject.name}",
+            f"Hello {student.name}, your attendance for {session.subject.name} ({session.subject.code}) was recorded on {utcnow().strftime('%d %b %Y at %I:%M %p UTC')}.",
+            getattr(student, "phone", None),
+        )
         return render_template("scan_result.html", success=True, message=f"Present marked for {session.subject.name}.")
     if current_user.is_authenticated:
         if current_user.role != "student":
@@ -582,7 +733,7 @@ def student_detail(student_id):
     total_sessions = sum(AttendanceSession.query.filter_by(subject_id=sub.id).count() for sub in visible_subjects if Enrollment.query.filter_by(student_id=student.id, subject_id=sub.id).first())
     present_count = sum(1 for r in records if r.subject_id in {sub.id for sub in visible_subjects})
     pct = round(present_count / total_sessions * 100) if total_sessions else 0
-    return render_template("student_detail.html", student=student, records=records, attendance_pct=min(pct, 100), present_count=present_count, total_sessions=total_sessions)
+    return render_template("student_detail.html", student=student, records=records, attendance_pct=min(pct, 100), present_count=present_count, total_sessions=total_sessions, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
 
 @app.route("/corrections", methods=["GET", "POST"])
 @role_required("student")
@@ -651,6 +802,13 @@ def decide_college_request(req_id, decision):
         admin=User(name=req.contact_name,email=req.official_email,password_hash=req.password_hash,role="college_admin",college_id=college.id,account_status="active")
         db.session.add(admin)
     db.session.commit(); log("college_request_"+decision, f"request={req_id}")
+    send_notification(
+        req.official_email,
+        "College registration " + ("approved" if decision == "approve" else "rejected"),
+        (f"Your college registration for {req.college_name} has been approved. "
+         f"Your college code is {college.code}.") if decision == "approve"
+        else f"Your college registration request for {req.college_name} was not approved. Please contact the platform administrator.",
+    )
     flash("College approved and code generated." if decision=="approve" else "College request rejected.","success")
     return redirect(url_for("college_requests"))
 
@@ -671,7 +829,7 @@ def college_admin_dashboard():
     approved_teachers = User.query.filter_by(college_id=current_user.college_id, role="teacher", account_status="active").order_by(User.name).all()
 
     if section == "students":
-        return render_template("college_students.html", roster=roster, roster_count=roster_count)
+        return render_template("college_students.html", roster=roster, roster_count=roster_count, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
     if section == "teachers":
         return render_template("college_teachers.html", teachers=teachers, pending_teachers=pending_teachers, teacher_codes=teacher_codes)
     if section == "subjects":
@@ -710,10 +868,13 @@ def add_roster_student():
     department = request.form.get("department", "").strip()
     year = request.form.get("year", "").strip()
     division = request.form.get("division", "").strip()
+    phone = request.form.get("phone", "").strip() or None
+    if phone and (not getattr(info, "PHONE_NUMBER_ENABLED", True) or not __import__("re").fullmatch(r"\+[1-9]\d{7,14}", phone)):
+        phone = "__invalid__"
     return_to = request.form.get("return_to", "dashboard")
     redirect_target = "college_students_page" if return_to == "students" else "college_admin_dashboard"
 
-    if not sid or not name or not email or "@" not in email or len(sid) > 80 or len(name) > 120 or len(email) > 255:
+    if not sid or not name or not email or "@" not in email or len(sid) > 80 or len(name) > 120 or len(email) > 255 or phone == "__invalid__":
         flash("Student ID, full name and a valid email are required.", "error")
         return redirect(url_for(redirect_target))
     if StudentRoster.query.filter_by(college_id=current_user.college_id, student_id=sid).first():
@@ -732,6 +893,7 @@ def add_roster_student():
             department=department,
             year=year,
             division=division,
+            phone=phone if getattr(info, "PHONE_NUMBER_ENABLED", True) else None,
             unique_code=generate_unique_code("STU"),
         )
         db.session.add(student)
@@ -755,6 +917,7 @@ def college_students_page():
         "college_students.html",
         roster=StudentRoster.query.filter_by(college_id=current_user.college_id).order_by(StudentRoster.name).limit(500).all(),
         roster_count=StudentRoster.query.filter_by(college_id=current_user.college_id).count(),
+        phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True),
     )
 
 
@@ -774,7 +937,7 @@ def upload_roster():
             if not sid or not name or not email: continue
             old=StudentRoster.query.filter_by(college_id=current_user.college_id,student_id=sid).first()
             if old: continue
-            db.session.add(StudentRoster(college_id=current_user.college_id,student_id=sid,name=name,email=email,department=(row.get("department") or "").strip(),year=(row.get("year") or "").strip(),division=(row.get("division") or "").strip(),unique_code=generate_unique_code("STU"))); count+=1
+            db.session.add(StudentRoster(college_id=current_user.college_id,student_id=sid,name=name,email=email,department=(row.get("department") or "").strip(),year=(row.get("year") or "").strip(),division=(row.get("division") or "").strip(),phone=((row.get("phone") or "").strip() or None) if getattr(info, "PHONE_NUMBER_ENABLED", True) else None,unique_code=generate_unique_code("STU"))); count+=1
         db.session.commit(); log("roster_uploaded",f"{count} records"); flash(f"Imported {count} student records.","success")
     except Exception:
         db.session.rollback(); flash("CSV could not be imported. Check UTF-8 encoding and required columns.","error")
@@ -785,7 +948,10 @@ def upload_roster():
 def decide_teacher(user_id, decision):
     if decision not in ("approve","reject"): abort(400)
     teacher=User.query.filter_by(id=user_id,college_id=current_user.college_id,role="teacher",account_status="pending").first_or_404()
-    teacher.account_status="active" if decision=="approve" else "rejected"; teacher.active=(decision=="approve"); db.session.commit(); log("teacher_"+decision,teacher.email); flash("Teacher request updated.","success"); return redirect(url_for("college_admin_dashboard", section="teachers"))
+    teacher.account_status="active" if decision=="approve" else "rejected"; teacher.active=(decision=="approve"); db.session.commit(); log("teacher_"+decision,teacher.email)
+    send_notification(teacher.email, "Teacher account " + ("approved" if decision == "approve" else "rejected"),
+                      f"Hello {teacher.name}, your teacher account request has been {teacher.account_status} by your college.")
+    flash("Teacher request updated.","success"); return redirect(url_for("college_admin_dashboard", section="teachers"))
 
 @app.route("/teacher/signup", methods=["GET","POST"])
 def teacher_signup():
@@ -860,9 +1026,18 @@ def delete_college_subject(subject_id):
 @role_required("college_admin")
 def export_roster_codes():
     output=io.StringIO(); writer=csv.writer(output)
-    writer.writerow(["student_id","name","email","unique_code","department","year","division","claimed"])
+    phone_enabled = getattr(info, "PHONE_NUMBER_ENABLED", True)
+    if phone_enabled:
+        writer.writerow(["student_id","name","email","phone","unique_code","department","year","division","claimed"])
+    else:
+        writer.writerow(["student_id","name","email","unique_code","department","year","division","claimed"])
     rows=StudentRoster.query.filter_by(college_id=current_user.college_id).order_by(StudentRoster.name).all()
-    for r in rows: writer.writerow([r.student_id,r.name,r.email,r.unique_code or "",r.department,r.year,r.division,"yes" if r.claimed else "no"])
+    for r in rows:
+        values = [r.student_id, r.name, r.email]
+        if phone_enabled:
+            values.append(getattr(r, "phone", None) or "")
+        values.extend([r.unique_code or "", r.department, r.year, r.division, "yes" if r.claimed else "no"])
+        writer.writerow(values)
     data=io.BytesIO(output.getvalue().encode("utf-8-sig"))
     return send_file(data,mimetype="text/csv",as_attachment=True,download_name="attendx-student-codes.csv")
 
@@ -935,6 +1110,9 @@ def bootstrap():
             for table_name, column_name, ddl in [
                 ("user", "unique_code", "VARCHAR(32)"),
                 ("student_roster", "unique_code", "VARCHAR(32)"),
+                ("user", "phone", "VARCHAR(20)"),
+                ("student_roster", "phone", "VARCHAR(20)"),
+                ("student_roster", "subject_id", "INTEGER"),
             ]:
                 if table_name in inspector.get_table_names() and column_name not in [c["name"] for c in inspector.get_columns(table_name)]:
                     # Quote identifiers for PostgreSQL: `user` is a reserved keyword.
@@ -948,8 +1126,8 @@ def bootstrap():
             for account in User.query.filter(User.unique_code.is_(None), User.role.in_(["student", "teacher"])).all():
                 account.unique_code = generate_unique_code("STU" if account.role == "student" else "TCH")
             db.session.commit()
-            admin_email = os.getenv("ADMIN_EMAIL", info.ADMIN_EMAIL).strip().lower()
-            admin_password = os.getenv("ADMIN_PASSWORD", info.ADMIN_PASSWORD)
+            admin_email = info.ADMIN_EMAIL.strip().lower()
+            admin_password = info.ADMIN_PASSWORD
             if admin_password.startswith("CHANGE-ME") or app.config["SECRET_KEY"].startswith("CHANGE-ME"):
                 print("WARNING: Edit info.py and replace the CHANGE-ME values before using this app beyond local testing.")
             # Multiple Gunicorn workers can run bootstrap() simultaneously.
@@ -985,4 +1163,4 @@ def bootstrap():
 bootstrap()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", str(info.PORT))), debug=os.getenv("FLASK_DEBUG", "1" if info.FLASK_DEBUG else "0") == "1")
+    app.run(host="0.0.0.0", port=info.PORT, debug=info.FLASK_DEBUG)

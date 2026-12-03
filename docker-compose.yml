@@ -1,0 +1,13 @@
+services:
+  attendx:
+    build: .
+    container_name: attendx
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+    volumes:
+      - ./instance:/app/instance
+      # Keep private config outside the image and mount it read-only.
+      - ./info_local.py:/app/info_local.py:ro
