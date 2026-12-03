@@ -6,7 +6,7 @@ AttendX is a Flask-based attendance management web application with student, tea
 
 ## Configuration (Python only — no .env required)
 
-Application settings are defined in `info.py`. It contains the database URL, secret key, initial system-admin credentials, cookie/HTTPS setting, port and SMTP configuration.
+Application settings are defined in `info.py`. It contains the database URL, secret key, initial system-admin credentials, cookie/HTTPS setting, port, SMTP, optional phone-number collection and SMS notification settings. Login sessions last 30 days.
 
 For real deployments, keep credentials out of GitHub:
 
@@ -16,7 +16,7 @@ For real deployments, keep credentials out of GitHub:
    chmod 600 info_local.py
    nano info_local.py
    ```
-2. Set a new random `SECRET_KEY`, your PostgreSQL `DATABASE_URL`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and SMTP details if email OTP is needed.
+2. Set a new random `SECRET_KEY`, your PostgreSQL `DATABASE_URL`, `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD`, and SMTP details if email OTP and notifications are needed. Keep `SMS_ENABLED = False` until Twilio credentials are configured.
 3. `info.py` automatically loads the optional `info_local.py` overrides. The private file is ignored by Git.
 
 Generate a key with:
@@ -229,6 +229,15 @@ Common checks:
 - **Login/session problems:** set `COOKIE_SECURE = True` only after HTTPS works.
 
 Back up the database before updates. Test registration, login, attendance marking, QR sessions and CSV import/export in staging.
+
+## Notifications and student phone numbers
+
+- Forgot-password recovery uses a short-lived 6-digit OTP delivered by email; if SMS is enabled and a phone number is saved, the same OTP is also sent by Twilio SMS.
+- Student signup verification can use email OTP and optional SMS OTP.
+- Attendance confirmation and college/teacher account status notifications are sent by email; optional SMS delivery is available when enabled.
+- SMS is OFF by default. In the private Python configuration, set `SMS_ENABLED = True` and provide `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` to enable it.
+- Student phone-number collection is ON by default. Set `PHONE_NUMBER_ENABLED = False` to hide and stop collecting phone numbers. Existing saved numbers are retained in the database but are not shown in roster forms.
+- Teachers can add new students directly to their own subjects. The student receives a unique code and is enrolled automatically after claiming the account.
 
 ## Existing features
 
