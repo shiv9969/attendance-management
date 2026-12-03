@@ -381,7 +381,7 @@ def forgot_password():
                 return redirect(url_for("verify_email", email=email, purpose="password_reset"))
             app.logger.warning("Password reset OTP could not be delivered for an account.")
         flash("If an active account exists for that email, a verification code has been sent.", "success")
-        return redirect(url_for("login"))
+        return redirect(url_for("verify_email", email=email, purpose="password_reset"))
     return render_template("forgot_password.html")
 
 
