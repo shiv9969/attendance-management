@@ -733,7 +733,7 @@ def student_detail(student_id):
     total_sessions = sum(AttendanceSession.query.filter_by(subject_id=sub.id).count() for sub in visible_subjects if Enrollment.query.filter_by(student_id=student.id, subject_id=sub.id).first())
     present_count = sum(1 for r in records if r.subject_id in {sub.id for sub in visible_subjects})
     pct = round(present_count / total_sessions * 100) if total_sessions else 0
-    return render_template("student_detail.html", student=student, records=records, attendance_pct=min(pct, 100), present_count=present_count, total_sessions=total_sessions)
+    return render_template("student_detail.html", student=student, records=records, attendance_pct=min(pct, 100), present_count=present_count, total_sessions=total_sessions, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
 
 @app.route("/corrections", methods=["GET", "POST"])
 @role_required("student")
