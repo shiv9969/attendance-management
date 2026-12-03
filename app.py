@@ -359,8 +359,56 @@ def verify_email():
                 if not Enrollment.query.filter_by(student_id=user.id,subject_id=roster.subject_id).first():
                     db.session.add(Enrollment(student_id=user.id,subject_id=roster.subject_id))
             record.used=True; db.session.commit(); session.permanent=True; login_user(user); log("student_verified_signup",email); return redirect(url_for("dashboard"))
+        if purpose == "password_reset":
+            record.used = True
+            db.session.commit()
+            session["password_reset_email"] = email
+            flash("Verification successful. Choose a new password.", "success")
+            return redirect(url_for("reset_password"))
         flash("Unsupported verification flow.","error"); return redirect(url_for("login"))
     return render_template("verify_email.html", email=email, purpose=purpose)
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        user = User.query.filter_by(email=email).first() if email else None
+        # Generic response prevents account enumeration.
+        if user and user.active and user.account_status == "active":
+            if issue_otp(email, "password_reset", {"phone": getattr(user, "phone", None)}):
+                flash("If the account exists, a verification code has been sent to its registered contact method.", "success")
+                return redirect(url_for("verify_email", email=email, purpose="password_reset"))
+            app.logger.warning("Password reset OTP could not be delivered for an account.")
+        flash("If an active account exists for that email, a verification code has been sent.", "success")
+        return redirect(url_for("login"))
+    return render_template("forgot_password.html")
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    email = session.get("password_reset_email")
+    if not email:
+        flash("Verify your email or phone before resetting your password.", "error")
+        return redirect(url_for("forgot_password"))
+    user = User.query.filter_by(email=email).first()
+    if not user:
+        session.pop("password_reset_email", None)
+        return redirect(url_for("forgot_password"))
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        if len(password) < 8 or len(password) > 128:
+            flash("Password must be between 8 and 128 characters.", "error")
+        elif password != confirm:
+            flash("Passwords do not match.", "error")
+        else:
+            user.set_password(password)
+            db.session.commit()
+            session.pop("password_reset_email", None)
+            flash("Password reset successfully. Please log in.", "success")
+            return redirect(url_for("login"))
+    return render_template("reset_password.html")
+
 
 @app.route("/college/register", methods=["GET", "POST"])
 def college_register():
@@ -483,6 +531,46 @@ def enroll_student(subject_id):
         log("student_enrolled", f"{email} enrolled in {subject.code}")
         flash("Student enrolled successfully.", "success")
     return redirect(url_for("dashboard"))
+
+@app.route("/teacher/subject/<int:subject_id>/add-student", methods=["POST"])
+@role_required("teacher")
+def teacher_add_student(subject_id):
+    subject = Subject.query.filter_by(id=subject_id, teacher_id=current_user.id,
+                                      college_id=current_user.college_id).first_or_404()
+    sid = request.form.get("student_id", "").strip()
+    name = request.form.get("name", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    department = request.form.get("department", "").strip()
+    year = request.form.get("year", "").strip()
+    division = request.form.get("division", "").strip()
+    phone = request.form.get("phone", "").strip() or None
+    phone_enabled = getattr(info, "PHONE_NUMBER_ENABLED", True)
+    if phone and (not phone_enabled or not __import__("re").fullmatch(r"\\+[1-9]\\d{7,14}", phone)):
+        flash("Enter a valid phone number in international format (e.g. +919876543210).", "error")
+    elif not sid or not name or "@" not in email or len(sid) > 80 or len(name) > 120 or len(email) > 255:
+        flash("Student ID, full name and a valid email are required.", "error")
+    elif StudentRoster.query.filter_by(college_id=current_user.college_id, student_id=sid).first():
+        flash("That Student ID already exists in your college roster.", "error")
+    elif StudentRoster.query.filter_by(college_id=current_user.college_id, email=email).first():
+        flash("That email already exists in your college roster.", "error")
+    else:
+        try:
+            roster = StudentRoster(college_id=current_user.college_id, student_id=sid,
+                name=name, email=email, department=department, year=year, division=division,
+                phone=phone if phone_enabled else None, subject_id=subject.id,
+                unique_code=generate_unique_code("STU"))
+            db.session.add(roster)
+            db.session.commit()
+            log("teacher_roster_student_added", f"{sid}: {email} -> {subject.code}")
+            send_notification(email, "You have been added to a class",
+                f"Hello {name}, your college teacher added you to {subject.name}. "
+                f"Use your student code {roster.unique_code} to create your AttendX account.")
+            flash(f"{name} added to {subject.name}. Student code: {roster.unique_code}", "success")
+        except IntegrityError:
+            db.session.rollback()
+            flash("Could not add the student because the ID or email already exists.", "error")
+    return redirect(url_for("teacher_section", section="subjects"))
+
 
 @app.route("/teacher/subject/<int:subject_id>/qr")
 @role_required("teacher", "college_admin")
@@ -858,7 +946,10 @@ def upload_roster():
 def decide_teacher(user_id, decision):
     if decision not in ("approve","reject"): abort(400)
     teacher=User.query.filter_by(id=user_id,college_id=current_user.college_id,role="teacher",account_status="pending").first_or_404()
-    teacher.account_status="active" if decision=="approve" else "rejected"; teacher.active=(decision=="approve"); db.session.commit(); log("teacher_"+decision,teacher.email); flash("Teacher request updated.","success"); return redirect(url_for("college_admin_dashboard", section="teachers"))
+    teacher.account_status="active" if decision=="approve" else "rejected"; teacher.active=(decision=="approve"); db.session.commit(); log("teacher_"+decision,teacher.email)
+    send_notification(teacher.email, "Teacher account " + ("approved" if decision == "approve" else "rejected"),
+                      f"Hello {teacher.name}, your teacher account request has been {teacher.account_status} by your college.")
+    flash("Teacher request updated.","success"); return redirect(url_for("college_admin_dashboard", section="teachers"))
 
 @app.route("/teacher/signup", methods=["GET","POST"])
 def teacher_signup():
