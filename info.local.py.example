@@ -12,3 +12,12 @@ SMTP_PORT = 587
 SMTP_USER = "your-email@gmail.com"
 SMTP_PASSWORD = "your-new-gmail-app-password"
 SMTP_FROM = SMTP_USER
+
+# Optional student phone field. False hides it and stops new collection.
+PHONE_NUMBER_ENABLED = True
+
+# SMS is OFF until explicitly enabled and Twilio credentials are supplied.
+SMS_ENABLED = False
+TWILIO_ACCOUNT_SID = ""
+TWILIO_AUTH_TOKEN = ""
+TWILIO_FROM_NUMBER = ""
