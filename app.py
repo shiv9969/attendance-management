@@ -482,7 +482,7 @@ def teacher_section(section):
     student_ids = [e.student_id for e in Enrollment.query.join(Subject, Enrollment.subject_id == Subject.id).filter(Subject.teacher_id == current_user.id).all()]
     students = User.query.filter(User.id.in_(student_ids), User.role == "student").order_by(User.name).all() if student_ids else []
     records = Attendance.query.join(Subject, Attendance.subject_id == Subject.id).filter(Subject.teacher_id == current_user.id).order_by(Attendance.marked_at.desc()).limit(200).all()
-    return render_template("teacher_section.html", page=section, subjects=subjects, students=students, records=records)
+    return render_template("teacher_section.html", page=section, subjects=subjects, students=students, records=records, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
 
 @app.route("/teacher/subject/<int:subject_id>/edit", methods=["POST"])
 @role_required("teacher")
@@ -545,7 +545,7 @@ def teacher_add_student(subject_id):
     division = request.form.get("division", "").strip()
     phone = request.form.get("phone", "").strip() or None
     phone_enabled = getattr(info, "PHONE_NUMBER_ENABLED", True)
-    if phone and (not phone_enabled or not __import__("re").fullmatch(r"\\+[1-9]\\d{7,14}", phone)):
+    if phone and (not phone_enabled or not __import__("re").fullmatch(r"\+[1-9]\d{7,14}", phone)):
         flash("Enter a valid phone number in international format (e.g. +919876543210).", "error")
     elif not sid or not name or "@" not in email or len(sid) > 80 or len(name) > 120 or len(email) > 255:
         flash("Student ID, full name and a valid email are required.", "error")
@@ -828,7 +828,7 @@ def college_admin_dashboard():
     approved_teachers = User.query.filter_by(college_id=current_user.college_id, role="teacher", account_status="active").order_by(User.name).all()
 
     if section == "students":
-        return render_template("college_students.html", roster=roster, roster_count=roster_count)
+        return render_template("college_students.html", roster=roster, roster_count=roster_count, phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True))
     if section == "teachers":
         return render_template("college_teachers.html", teachers=teachers, pending_teachers=pending_teachers, teacher_codes=teacher_codes)
     if section == "subjects":
@@ -868,7 +868,7 @@ def add_roster_student():
     year = request.form.get("year", "").strip()
     division = request.form.get("division", "").strip()
     phone = request.form.get("phone", "").strip() or None
-    if phone and (not getattr(info, "PHONE_NUMBER_ENABLED", True) or not __import__("re").fullmatch(r"\\+[1-9]\\d{7,14}", phone)):
+    if phone and (not getattr(info, "PHONE_NUMBER_ENABLED", True) or not __import__("re").fullmatch(r"\+[1-9]\d{7,14}", phone)):
         phone = "__invalid__"
     return_to = request.form.get("return_to", "dashboard")
     redirect_target = "college_students_page" if return_to == "students" else "college_admin_dashboard"
@@ -916,6 +916,7 @@ def college_students_page():
         "college_students.html",
         roster=StudentRoster.query.filter_by(college_id=current_user.college_id).order_by(StudentRoster.name).limit(500).all(),
         roster_count=StudentRoster.query.filter_by(college_id=current_user.college_id).count(),
+        phone_enabled=getattr(info, "PHONE_NUMBER_ENABLED", True),
     )
 
 
@@ -935,7 +936,7 @@ def upload_roster():
             if not sid or not name or not email: continue
             old=StudentRoster.query.filter_by(college_id=current_user.college_id,student_id=sid).first()
             if old: continue
-            db.session.add(StudentRoster(college_id=current_user.college_id,student_id=sid,name=name,email=email,department=(row.get("department") or "").strip(),year=(row.get("year") or "").strip(),division=(row.get("division") or "").strip(),unique_code=generate_unique_code("STU"))); count+=1
+            db.session.add(StudentRoster(college_id=current_user.college_id,student_id=sid,name=name,email=email,department=(row.get("department") or "").strip(),year=(row.get("year") or "").strip(),division=(row.get("division") or "").strip(),phone=((row.get("phone") or "").strip() or None) if getattr(info, "PHONE_NUMBER_ENABLED", True) else None,unique_code=generate_unique_code("STU"))); count+=1
         db.session.commit(); log("roster_uploaded",f"{count} records"); flash(f"Imported {count} student records.","success")
     except Exception:
         db.session.rollback(); flash("CSV could not be imported. Check UTF-8 encoding and required columns.","error")
@@ -1024,9 +1025,9 @@ def delete_college_subject(subject_id):
 @role_required("college_admin")
 def export_roster_codes():
     output=io.StringIO(); writer=csv.writer(output)
-    writer.writerow(["student_id","name","email","unique_code","department","year","division","claimed"])
+    writer.writerow(["student_id","name","email","phone","unique_code","department","year","division","claimed"])
     rows=StudentRoster.query.filter_by(college_id=current_user.college_id).order_by(StudentRoster.name).all()
-    for r in rows: writer.writerow([r.student_id,r.name,r.email,r.unique_code or "",r.department,r.year,r.division,"yes" if r.claimed else "no"])
+    for r in rows: writer.writerow([r.student_id,r.name,r.email,getattr(r,"phone",None) or "",r.unique_code or "",r.department,r.year,r.division,"yes" if r.claimed else "no"])
     data=io.BytesIO(output.getvalue().encode("utf-8-sig"))
     return send_file(data,mimetype="text/csv",as_attachment=True,download_name="attendx-student-codes.csv")
 
