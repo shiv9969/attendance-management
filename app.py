@@ -243,7 +243,7 @@ def send_sms(phone, message):
 
 def send_notification(email, subject, body, phone=None):
     """Send email and optional SMS without making attendance actions fail."""
-    email_ok = send_otp_email(email, subject, body) if email else False
+    email_ok = send_otp_email(email, None, subject, body) if email else False
     sms_ok = send_sms(phone, body) if phone and getattr(info, "SMS_ENABLED", False) else False
     return email_ok or sms_ok
 
@@ -253,7 +253,7 @@ def send_otp_email(email, otp, subject="Your AttendX verification code", body=No
     host = getattr(info, "SMTP_HOST", "")
     user = getattr(info, "SMTP_USER", "")
     password = getattr(info, "SMTP_PASSWORD", "")
-    sender = getattr(info, "SMTP_FROM", user)
+    sender = getattr(info, "SMTP_FROM", "") or user
     port = int(getattr(info, "SMTP_PORT", 587))
     if not host or not sender:
         app.logger.error("Email OTP cannot be delivered: configure SMTP_HOST/SMTP_FROM in info.py")
