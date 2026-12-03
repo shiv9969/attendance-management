@@ -1,29 +1,8 @@
+# Render Blueprint. Provide the private info_local.py as a secure runtime file
+# at /app/info_local.py before using this service with real data.
 services:
   - type: web
     name: attendx
     runtime: docker
     plan: starter
     healthCheckPath: /health
-    envVars:
-      - key: SECRET_KEY
-        generateValue: true
-      - key: DATABASE_URL
-        sync: false
-      - key: ADMIN_EMAIL
-        sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: COOKIE_SECURE
-        value: "1"
-      - key: FLASK_DEBUG
-        value: "0"
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SMTP_FROM
-        sync: false
