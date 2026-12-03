@@ -1026,9 +1026,18 @@ def delete_college_subject(subject_id):
 @role_required("college_admin")
 def export_roster_codes():
     output=io.StringIO(); writer=csv.writer(output)
-    writer.writerow(["student_id","name","email","phone","unique_code","department","year","division","claimed"])
+    phone_enabled = getattr(info, "PHONE_NUMBER_ENABLED", True)
+    if phone_enabled:
+        writer.writerow(["student_id","name","email","phone","unique_code","department","year","division","claimed"])
+    else:
+        writer.writerow(["student_id","name","email","unique_code","department","year","division","claimed"])
     rows=StudentRoster.query.filter_by(college_id=current_user.college_id).order_by(StudentRoster.name).all()
-    for r in rows: writer.writerow([r.student_id,r.name,r.email,getattr(r,"phone",None) or "",r.unique_code or "",r.department,r.year,r.division,"yes" if r.claimed else "no"])
+    for r in rows:
+        values = [r.student_id, r.name, r.email]
+        if phone_enabled:
+            values.append(getattr(r, "phone", None) or "")
+        values.extend([r.unique_code or "", r.department, r.year, r.division, "yes" if r.claimed else "no"])
+        writer.writerow(values)
     data=io.BytesIO(output.getvalue().encode("utf-8-sig"))
     return send_file(data,mimetype="text/csv",as_attachment=True,download_name="attendx-student-codes.csv")
 
