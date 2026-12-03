@@ -15,8 +15,8 @@ import info
 
 app = Flask(__name__)
 os.makedirs(app.instance_path, exist_ok=True)
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", info.SECRET_KEY)
-db_url = os.getenv("DATABASE_URL", info.DATABASE_URL)
+app.config["SECRET_KEY"] = info.SECRET_KEY
+db_url = info.DATABASE_URL
 if db_url.startswith("postgres://"):
     db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
 elif db_url.startswith("postgresql://"):
@@ -25,7 +25,7 @@ app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.getenv("COOKIE_SECURE", "1" if info.COOKIE_SECURE else "0") == "1"
+app.config["SESSION_COOKIE_SECURE"] = bool(info.COOKIE_SECURE)
 db = SQLAlchemy(app)
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
@@ -955,8 +955,8 @@ def bootstrap():
             for account in User.query.filter(User.unique_code.is_(None), User.role.in_(["student", "teacher"])).all():
                 account.unique_code = generate_unique_code("STU" if account.role == "student" else "TCH")
             db.session.commit()
-            admin_email = os.getenv("ADMIN_EMAIL", info.ADMIN_EMAIL).strip().lower()
-            admin_password = os.getenv("ADMIN_PASSWORD", info.ADMIN_PASSWORD)
+            admin_email = info.ADMIN_EMAIL.strip().lower()
+            admin_password = info.ADMIN_PASSWORD
             if admin_password.startswith("CHANGE-ME") or app.config["SECRET_KEY"].startswith("CHANGE-ME"):
                 print("WARNING: Edit info.py and replace the CHANGE-ME values before using this app beyond local testing.")
             # Multiple Gunicorn workers can run bootstrap() simultaneously.
@@ -992,4 +992,4 @@ def bootstrap():
 bootstrap()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", str(info.PORT))), debug=os.getenv("FLASK_DEBUG", "1" if info.FLASK_DEBUG else "0") == "1")
+    app.run(host="0.0.0.0", port=info.PORT, debug=info.FLASK_DEBUG)
